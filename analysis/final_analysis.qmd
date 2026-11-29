@@ -708,8 +708,9 @@ ggplot() +
               width = 0.5, height = 0.02, alpha = 0.5) +
   geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
   labs(x = "Humanness Rating", 
-       y = "P(social or psychological | non-content descriptor)") +
-  theme_minimal()
+       y = "P(human-like word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_categories.png", width=8,height=6)
 ```
 
 Social/psych/phys attribution rate remained substantial across the humanness range, even for voices rated near the bottom of the scale, roughly 60–73% of non-content descriptors were social/psych/phys, well above a floor of zero.
@@ -1819,13 +1820,809 @@ participant_vad %>%
   theme_minimal(base_size = 13)
 ```
 
+## \[VAD v3.1\]
+
+Similar to VAD v1 and v2.1, but it has spelling corrections and a different statistical analysis approach.
+
+using: **The NRC Valence, Arousal, and Dominance Lexicon**
+
+<https://emilhvitfeldt.github.io/textdata/reference/lexicon_nrc_vad.html>
+
+**Changes from the original** (marked `[changed]` or `[new]` in the code):
+
+- NEW lexicon settings: (`lexicon_version`) picks the lexicon. `"v1"` downloads it through textdata as with v1 (2018, 20,007 words, scores 0 to 1). `"v2.1"` reads the local download (2025, about 55,000 terms, scores -1 to 1). Scores are NOT comparable across versions.
+- NEW misspelling checks: `spelling_fixes` list (generated with Gemini and hand-corrected), plus matching of hyphen/space variants ("soft-spoken" to "soft spoken"). Unmatched words get suggested corrections to review. Suggestions are never applied automatically.
+- NEW filtering: The humanness \<= 50 filter now applies only to the AI-attitude analysis. The humanness analysis uses everyone, because filtering on a predictor cuts off its range.
+- NEW stats approach: Using a word-level mixed model for statistical analysis. Participants who heard the same voice aren't independent, and participant means rest on different numbers of words.
+- NEW models: humanness x AI-attitude models (filling the empty `lmer()` chunk), a split of humanness into its within-voice and between-voice parts, a check for whether lexicon coverage depends on the predictors, and plots.
+
+```{r}
+library(tidyverse)
+library(textdata)
+library(broom)
+library(lme4)
+library(lmerTest)   
+library(emmeans)   
+```
+
+```{r}
+### settings  [new]
+
+lexicon_version <- "v2.1" # "v1": textdata (2018, scores 0 to 1)
+                        # "v2.1": local download (2025, scores -1 to 1)
+v21_path <- "~/Downloads/NRC-VAD-Lexicon-v2.1/NRC-VAD-Lexicon-v2.1.txt"
+
+voice_col <- "voice"        
+humanness_max <- 50   # AI-attitude analysis keeps listeners at or below this number
+```
+
+```{r}
+###prep
+
+word_cols <- paste0("word_", 1:5)
+
+required_cols <- c(
+  "ai_score",
+  "humanness_rating",
+  voice_col,  # [changed] the models need the voice
+  word_cols
+)
+
+# [new] stop early if a column is missing or misnamed
+missing_cols <- setdiff(required_cols, names(analysis_df))
+if (length(missing_cols) > 0) {
+  stop("analysis_df is missing: ", str_c(missing_cols, collapse = ", "))
+}
+
+# Clean words for matching:
+# - convert curly apostrophes to straight ones and drop backticks  [changed]
+# - convert to lowercase
+# - remove leading/trailing spaces (and collapse inner ones)  [changed]
+# - remove punctuation at the beginning/end
+
+clean_word <- function(x) {
+  x <- as.character(x)
+  x <- str_replace_all(x, "[\u2018\u2019]", "'")
+  x <- str_remove_all(x, "`")
+  x <- str_to_lower(str_squish(x))
+  x <- str_remove(x, "^\\p{P}+")
+  x <- str_remove(x, "\\p{P}+$")
+  str_trim(x)
+}
+
+#content words storage
+content_words <- categories[[1]] %>%
+  unlist(use.names = FALSE) %>%
+  clean_word() %>%
+  unique()
+
+# [new] Hand-checked corrections for responses that aren't words (or are variant spellings). Names = cleaned response; values = word to look up.
+
+spelling_fixes <- c(
+  "androgenous"   = "androgynous",
+  "femenine"      = "feminine",
+  "bumbkin"       = "bumpkin",
+  "leprachaun"    = "leprechaun",
+  "analytuical"   = "analytical",
+  "knowledeable"  = "knowledgeable",
+  "knowledgable"  = "knowledgeable",
+  "philisophical" = "philosophical",
+  "succint"       = "succinct",
+  "wheatherman"   = "weatherman",
+  "cairing"       = "caring",
+  "friiendly"     = "friendly",
+  "lileable"      = "likable",
+  "likeable"      = "likable",
+  "truthfull"     = "truthful",
+  "pleasent"      = "pleasant",
+  "engagin"       = "engaging",
+  "locquatious"   = "loquacious",
+  "inspirtional"  = "inspirational",
+  "thoughful"     = "thoughtful",
+  "intersting"    = "interesting",
+  "uninteristing" = "uninteresting",
+  "sootheing"     = "soothing",
+  "percise"       = "precise",
+  "cler"          = "clear",
+  "nasaly"        = "nasally",
+  "softspoken"    = "soft spoken",
+  "wellspoken"    = "well spoken"
+)
+```
+
+```{r}
+# [changed] Keep everyone with a humanness rating in `participants_all`; the humanness models use all of them. `participants_filtered` is used only for the AI-attitude analysis.
+
+participants_all <- analysis_df %>%
+  mutate(
+    participant_row = paste0("P", row_number()),
+    voice = as.character(.data[[voice_col]]),
+    ai_score = as.numeric(as.character(ai_score)),
+    humanness_rating = as.numeric(as.character(humanness_rating))
+  ) %>%
+  filter(
+    !is.na(humanness_rating)
+  )
+
+participants_filtered <- participants_all %>%
+  filter(
+    humanness_rating <= humanness_max
+  )
+
+#------check how many participants remain-------#
+cat(
+  "Number of participants before filtering:",
+  nrow(analysis_df), "\n"
+)
+
+cat(
+  "Number with a humanness rating (humanness analysis):",
+  nrow(participants_all), "\n"
+)
+
+cat(
+  "Number of participants after filtering:",
+  nrow(participants_filtered), "\n"
+)
+```
+
+```{r}
+#Convert resps into long format
+
+responses_long <- participants_all %>%     # [changed] was participants_filtered
+  select(
+    participant_row,
+    voice,                                 # [changed]
+    ai_score,
+    humanness_rating,
+    all_of(word_cols)
+  ) %>%
+  pivot_longer(
+    cols = all_of(word_cols),
+    names_to = "word_position",
+    values_to = "original_word"
+  ) %>%
+  mutate(
+    word_clean = clean_word(original_word),
+
+    is_nonempty = !is.na(word_clean) & word_clean != "",
+
+    is_content_word = is_nonempty &
+      word_clean %in% content_words
+  )
+```
+
+```{r}
+#Count content words and usable responses
+
+word_counts <- responses_long %>%
+  group_by(participant_row) %>%
+  summarise(
+    n_words_entered = sum(is_nonempty),
+
+    n_content_words_removed = sum(is_content_word),
+
+    n_noncontent_words = sum(
+      is_nonempty & !is_content_word
+    ),
+
+    .groups = "drop"
+  )
+```
+
+```{r}
+# [changed] load either version and give both the same column names
+if (lexicon_version == "v1") {
+  vad_raw <- textdata::lexicon_nrc_vad()
+} else if (lexicon_version == "v2.1") {
+  vad_raw <- read_tsv(
+    v21_path,
+    col_types = cols(term = col_character(), .default = col_double()),
+    quote = "",
+    na = character()        # so entries like "na" and "null" stay words
+  ) %>%
+    rename(Word = term)
+} else {
+  stop('lexicon_version must be "v1" or "v2.1"')
+}
+
+vad_lexicon <- vad_raw %>%
+  rename_with(str_to_title) %>%        # [new] "word"/"Word" -> "Word", etc.
+  mutate(
+    word = clean_word(.data$Word)
+  ) %>%
+  filter(!is.na(word), word != "") %>%  # [new]
+  # [new] if cleaning makes two entries identical, keep the one whose original spelling matches
+  arrange(word != str_to_lower(Word)) %>%
+  distinct(word, .keep_all = TRUE) %>%
+  select(
+    word,
+    Valence,
+    Arousal,
+    Dominance
+  )
+
+score_range <- if (lexicon_version == "v1") "0 to 1" else "-1 to 1"
+
+# [new] fixes whose target isn't in this lexicon version won't help
+missing_targets <- setdiff(spelling_fixes, vad_lexicon$word)
+if (length(missing_targets) > 0) {
+  message("Spelling-fix targets not in NRC VAD ", lexicon_version, ": ",
+          str_c(missing_targets, collapse = ", "))
+}
+```
+
+```{r}
+# match participant responses with the VAD Lexicon
+
+# [changed] Lookup order: the response as typed; its spelling fix; the fix with hyphens turned into spaces ("soft-spoken" -> "soft spoken"); the fix with hyphens and spaces removed ("story teller" -> "storyteller").
+vad_word_level <- responses_long %>%
+  filter(
+    is_nonempty,
+    !is_content_word
+  ) %>%
+  mutate(
+    word_fixed  = coalesce(unname(spelling_fixes[word_clean]), word_clean),
+    word_spaced = str_replace_all(word_fixed, "-", " "),
+    word_closed = str_remove_all(word_fixed, "[- ]"),
+    lexicon_word = case_when(
+      word_clean  %in% vad_lexicon$word ~ word_clean,
+      word_fixed  %in% vad_lexicon$word ~ word_fixed,
+      word_spaced %in% vad_lexicon$word ~ word_spaced,
+      word_closed %in% vad_lexicon$word ~ word_closed
+    ),
+    match_type = case_when(
+      is.na(lexicon_word)        ~ "unmatched",
+      lexicon_word == word_clean ~ "exact",
+      lexicon_word == word_fixed ~ "spelling fix",
+      TRUE                       ~ "hyphen/space variant"
+    )
+  ) %>%
+  select(-word_fixed, -word_spaced, -word_closed) %>%
+  left_join(
+    vad_lexicon,
+    by = c("lexicon_word" = "word")
+  )
+
+# Inspect the matched words
+print(
+  vad_word_level %>%
+    select(
+      participant_row,
+      ai_score,
+      original_word,
+      word_clean,
+      lexicon_word,     # [new]
+      match_type,       # [new]
+      Valence,
+      Arousal,
+      Dominance
+    )
+)
+
+count(vad_word_level, match_type)   # [new]
+```
+
+```{r}
+# [new] Suggested corrections for unmatched words, to review by hand. Add any
+# you accept to spelling_fixes; nothing here is applied automatically.
+suggest_fixes <- function(words, lexicon_words, n = 3) {
+  map_chr(words, function(w) {
+    d <- drop(adist(w, lexicon_words))
+    max_d <- if (nchar(w) <= 4) 1 else 2
+    best <- head(order(d), n)
+    best <- best[d[best] <= max_d]
+    str_c(lexicon_words[best], collapse = ", ")
+  })
+}
+
+unmatched_words <- vad_word_level %>%
+  filter(is.na(Valence)) %>%
+  count(word_clean, sort = TRUE) %>%
+  mutate(suggestions = suggest_fixes(word_clean, vad_lexicon$word))   # [new]
+
+cat("\nWords not found in the NRC VAD Lexicon:\n")
+print(unmatched_words, n = Inf)
+
+```
+
+```{r}
+#  Calculate each participant's mean VAD scores
+
+# Helper function: return NA rather than NaN
+# when a participant has no matched words
+
+mean_or_na <- function(x) {
+  if (all(is.na(x))) {
+    NA_real_
+  } else {
+    mean(x, na.rm = TRUE)
+  }
+}
+
+vad_summary <- vad_word_level %>%
+  group_by(participant_row) %>%
+  summarise(
+    n_vad_words = sum(!is.na(Valence)),
+
+    n_vad_unmatched = sum(is.na(Valence)),
+
+    mean_valence = mean_or_na(Valence),
+
+    mean_arousal = mean_or_na(Arousal),
+
+    mean_dominance = mean_or_na(Dominance),
+
+    .groups = "drop"
+  )
+
+# Combine word counts and VAD scores.
+# Keep participants who have zero matched words as well.
+
+participant_vad <- participants_all %>%    # [changed] was participants_filtered
+  select(
+    participant_row,
+    voice,                                 # [changed]
+    ai_score,
+    humanness_rating
+  ) %>%
+  mutate(rated_as_ai = humanness_rating <= humanness_max) %>%   # [new]
+  left_join(
+    word_counts,
+    by = "participant_row"
+  ) %>%
+  left_join(
+    vad_summary,
+    by = "participant_row"
+  ) %>%
+  mutate(
+    across(
+      c(
+        n_words_entered,
+        n_content_words_removed,
+        n_noncontent_words,
+        n_vad_words,
+        n_vad_unmatched
+      ),
+      ~ replace_na(.x, 0L)
+    ),
+
+    # Proportion of non-content words successfully matched
+    vad_coverage = if_else(
+      n_noncontent_words > 0,
+      n_vad_words / n_noncontent_words,
+      NA_real_
+    )
+  )
+
+# Inspect participant-level data
+head(participant_vad)
+
+
+```
+
+```{r}
+#  Descriptive statistics
+#  [changed] one row for the AI-attitude sample (rated_as_ai = TRUE), one for everyone else
+
+participant_vad %>%
+  group_by(rated_as_ai) %>%
+  summarise(
+    n_participants = n(),
+
+    n_with_vad_scores = sum(
+      !is.na(mean_valence)
+    ),
+
+    mean_valence = mean(
+      mean_valence,
+      na.rm = TRUE
+    ),
+
+    sd_valence = sd(
+      mean_valence,
+      na.rm = TRUE
+    ),
+
+    mean_arousal = mean(
+      mean_arousal,
+      na.rm = TRUE
+    ),
+
+    sd_arousal = sd(
+      mean_arousal,
+      na.rm = TRUE
+    ),
+
+    mean_dominance = mean(
+      mean_dominance,
+      na.rm = TRUE
+    ),
+
+    sd_dominance = sd(
+      mean_dominance,
+      na.rm = TRUE
+    ),
+
+    mean_vad_coverage = mean(
+      vad_coverage,
+      na.rm = TRUE
+    )
+  ) %>%
+  tibble()
+
+```
+
+```{r}
+#  [new] Helpers for the mixed models
+
+vad_dims <- c("Valence", "Arousal", "Dominance")
+
+# Word-level rows with a VAD score, and the participant-level predictors centred over participants (not words), so each listener counts once.
+# Humanness is in units of 10 points and split into: hum10_between: the voice's mean humanness rating, hum10_within: this listener's rating minus that voice mean
+# (hum10_c = hum10_between + hum10_within)
+
+center_predictors <- function(word_data) {
+  p <- word_data %>%
+    distinct(participant_row, voice, ai_score, humanness_rating) %>%
+    group_by(voice) %>%
+    mutate(hum_voice = mean(humanness_rating)) %>%
+    ungroup() %>%
+    mutate(
+      ai_c          = ai_score - mean(ai_score),
+      hum10_c       = (humanness_rating - mean(humanness_rating)) / 10,
+      hum10_between = (hum_voice - mean(humanness_rating)) / 10,
+      hum10_within  = (humanness_rating - hum_voice) / 10
+    )
+  word_data %>%
+    left_join(
+      select(p, participant_row, hum_voice, ai_c, hum10_c,
+             hum10_between, hum10_within),
+      by = "participant_row"
+    )
+}
+
+# Fit the richest random-effects structure that converges without a singular fit, trying the simpler ones in turn. The last option is kept regardless; a singular intercept-only fit is equivalent to dropping that term and doesn't bias the fixed effects.
+
+fit_lmer_fallback <- function(outcome, fixed, random_options, data) {
+  for (re in random_options) {
+    fit <- suppressMessages(suppressWarnings(
+      lmer(reformulate(c(fixed, re), response = outcome), data = data)
+    ))
+    ok <- !isSingular(fit) && length(fit@optinfo$conv$lme4$messages) == 0
+    if (ok || re == tail(random_options, 1)) {
+      return(list(fit = fit, random = re))
+    }
+  }
+}
+
+# Fixed effects with Satterthwaite df, p-values and 95% CIs
+tidy_fixed <- function(fit) {
+  summary(fit)$coefficients %>%
+    as_tibble(rownames = "term") %>%
+    transmute(
+      term,
+      estimate  = Estimate,
+      std.error = `Std. Error`,
+      df,
+      statistic = `t value`,
+      p.value   = `Pr(>|t|)`,
+      conf.low  = estimate - qt(0.975, df) * std.error,
+      conf.high = estimate + qt(0.975, df) * std.error
+    )
+}
+
+vad_words_all <- vad_word_level %>%
+  filter(!is.na(Valence), is.finite(ai_score)) %>%
+  center_predictors()
+
+vad_words_ai <- vad_word_level %>%
+  filter(!is.na(Valence), is.finite(ai_score),
+         humanness_rating <= humanness_max) %>%
+  center_predictors()     # centred within the AI-attitude sample
+```
+
+```{r}
+#  [changed] Mixed model instead of lm():
+#     Does AI attitude predict lexical affect?
+#  Same question and sample as before (humanness <= humanness_max), but fit to each word, with random intercepts for participant and voice and a by-voice AI-attitude slope when possible
+
+fit_vad_model <- function(outcome, data) {
+
+  # Only include words from participants with an AI score and a valid VAD score
+
+  model_data <- data %>%
+    filter(
+      is.finite(ai_score),
+      is.finite(.data[[outcome]])
+    )
+
+  # Check whether there is enough variation to fit a model
+  if (
+    n_distinct(model_data$participant_row) < 3 ||
+    n_distinct(model_data$ai_score) < 2 ||
+    n_distinct(model_data[[outcome]]) < 2
+  ) {
+    return(
+      tibble(
+        dimension = outcome,
+        n_participants = n_distinct(model_data$participant_row),
+        n_words = nrow(model_data),
+        estimate = NA_real_,
+        std.error = NA_real_,
+        statistic = NA_real_,
+        p.value = NA_real_,
+        conf.low = NA_real_,
+        conf.high = NA_real_,
+        random = NA_character_
+      )
+    )
+  }
+
+  # Fit mixed model
+  m <- fit_lmer_fallback(
+    outcome,
+    "ai_c",
+    c("(1 + ai_c | voice) + (1 | participant_row)",
+      "(1 | voice) + (1 | participant_row)"),
+    model_data
+  )
+
+  # Extract the AI attitude coefficient (per 1 point on the 1-5 scale)
+  tidy_fixed(m$fit) %>%
+    filter(term == "ai_c") %>%
+    transmute(
+      dimension = outcome,
+      n_participants = n_distinct(model_data$participant_row),
+      n_words = nobs(m$fit),
+      estimate,
+      std.error,
+      statistic,
+      p.value,
+      conf.low,
+      conf.high,
+      random = m$random
+    )
+}
+
+# Run three separate models
+vad_model_results <- purrr::map_dfr(
+  vad_dims,
+  fit_vad_model,
+  data = vad_words_ai
+) %>%
+  mutate(
+    # Correct for testing three affect dimensions
+    p_adj_BH = p.adjust(
+      p.value,
+      method = "BH"
+    )
+  )
+
+tibble(vad_model_results)
+```
+
+Short answer, nope! AI attitude does not predict anything about VAD. 
+
+```{r}
+#  [new] Humanness x AI attitude, everyone with a humanness rating
+#  Responses are nested in participants, and participants in voices. Both predictors vary between listeners of the same voice, so by-voice slopes are possible; there are no by-participant slopes (the predictors don't vary within a participant) and no word random effect (VAD is a fixed property of each word). All models share the random structure chosen for the interaction model, so the LRTs only compare the fixed effects.
+
+hum_random_options <- c(
+  "(1 + hum10_c + ai_c | voice) + (1 | participant_row)",
+  "(1 + hum10_c + ai_c || voice) + (1 | participant_row)",
+  "(1 | voice) + (1 | participant_row)"
+)
+
+fit_humanness_models <- function(outcome, data) {
+  int <- fit_lmer_fallback(outcome, "hum10_c * ai_c", hum_random_options, data)
+  re <- int$random
+  list(
+    model_base = lmer(reformulate(c("1", re), response = outcome), data = data),
+    model_main = lmer(reformulate(c("hum10_c + ai_c", re), response = outcome),
+                      data = data),
+    model_int  = int$fit,
+    random     = re
+  )
+}
+
+hum_models <- map(set_names(vad_dims), fit_humanness_models,
+                  data = vad_words_all)
+
+# Likelihood-ratio tests (anova() refits with ML):
+# base -> main effects -> interaction
+hum_lrt <- imap_dfr(hum_models, function(m, dim) {
+  anova(m$model_base, m$model_main, m$model_int) %>%
+    as_tibble() %>%
+    mutate(dimension = dim,
+           model = c("base", "main effects", "interaction"),
+           .before = 1)
+})
+hum_lrt
+
+# Coefficients from the interaction model, BH-adjusted across the three
+# dimensions for each term
+hum_coefs <- imap_dfr(hum_models, function(m, dim) {
+  tidy_fixed(m$model_int) %>%
+    mutate(dimension = dim, random = m$random, .before = 1)
+}) %>%
+  filter(term != "(Intercept)") %>%
+  group_by(term) %>%
+  mutate(p_adj_BH = p.adjust(p.value, method = "BH")) %>%
+  ungroup()
+hum_coefs
+
+# Simple slopes: change in each dimension per 10 humanness points at low
+# (-1 SD), average and high (+1 SD) AI attitudes
+ai_sd <- sd(distinct(vad_words_all, participant_row, ai_score)$ai_score)
+
+hum_slopes <- imap_dfr(hum_models, function(m, dim) {
+  emtrends(m$model_int, ~ ai_c, var = "hum10_c",
+           at = list(ai_c = c(-1, 0, 1) * ai_sd),
+           lmer.df = "satterthwaite") %>%
+    summary(infer = TRUE) %>%
+    as_tibble() %>%
+    mutate(dimension = dim, ai_level = c("-1 SD", "mean", "+1 SD"),
+           .before = 1)
+})
+hum_slopes
+```
+
+Model fit (via LRT): base model best for arousal, main effects best for valence, interaction best for dominance
+
+Main Findings:
+
+Valence: people who rated the voice as more human used more positive words, approximately 0.04 higher per 10 points ($\beta = 0.04075470$, $p < .0001$). AI attitudes don't predict valence. There is no interaction between AI attitudes and perceived humanness for this dimension.
+
+Arousal: nothing is significant
+
+Dominance: people who rated the voice as more human used more dominant words, about 0.03 higher per 10 points. This slope is about 0.008 smaller per AI-score point. For voices heard as more human, higher AI scores go with slightly less dominant words. Note that this interaction does not survive correction across the 3 three VAD dimensions (BH-adjusted $p = .099$).
+
+Note that, given the similarity between these results and the "for funsies" analysis below, these patterns are likely driven by listen-level effects (i.e., hearing the same voice as more human) rather than voice-level effects (i.e., a particular voice eliciting more human-like ratings).
+
+```{r}
+#  [new] Within- vs. between-voice humanness (FOR FUNSIES, NOT FOR TALK)
+#  hum10_c mixes two questions: do more human-sounding voices get different words (between voices, only 18 of them), and does a listener who finds the same voice more human than others did use different words (within voice)? 
+
+hum_wb_coefs <- map_dfr(vad_dims, function(dim) {
+  m <- fit_lmer_fallback(
+    dim,
+    "(hum10_within + hum10_between) * ai_c",
+    c("(1 + hum10_within + ai_c | voice) + (1 | participant_row)",
+      "(1 + hum10_within + ai_c || voice) + (1 | participant_row)",
+      "(1 | voice) + (1 | participant_row)"),
+    vad_words_all
+  )
+  tidy_fixed(m$fit) %>%
+    mutate(dimension = dim, random = m$random, .before = 1)
+}) %>%
+  filter(term != "(Intercept)") %>%
+  group_by(term) %>%
+  mutate(p_adj_BH = p.adjust(p.value, method = "BH")) %>%
+  ungroup()
+hum_wb_coefs
+```
+
+Some takeaways: listeners who heard a voice as more human than other listeners of the same voice described it with more positively-valenced and more dominant words. voice-level humanness does not predict anything conclusively.
+
+```{r}
+#  [new] Checks: unmatched words are dropped, so if the chance that a word is in the lexicon depends on humanness or AI attitude, the analysed words are a biased subset. 
+coverage_model <- glmer(
+  is.na(Valence) ~ hum10_c * ai_c + (1 | voice) + (1 | participant_row),
+  family = binomial,
+  data = vad_word_level %>%
+    filter(is.finite(ai_score)) %>%
+    center_predictors()
+)
+summary(coverage_model)
+```
+
+Analyzed subset is biased, as a lower AI attitude score predicts greater use of terms that register as NA in the VAD.
+
+```{r}
+#Visualize
+
+participant_vad %>%
+  filter(rated_as_ai) %>%                 # [changed] same sample as before
+  select(
+    ai_score,
+    mean_valence,
+    mean_arousal,
+    mean_dominance
+  ) %>%
+  pivot_longer(
+    cols = starts_with("mean_"),
+    names_to = "dimension",
+    values_to = "mean_vad"
+  ) %>%
+  mutate(
+    dimension = recode(
+      dimension,
+      mean_valence = "Valence",
+      mean_arousal = "Arousal",
+      mean_dominance = "Dominance"
+    )
+  ) %>%
+  ggplot(
+    aes(
+      x = ai_score,
+      y = mean_vad
+    )
+  ) +
+  geom_point(
+    alpha = 0.6,
+    size = 2
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = TRUE
+  ) +
+  facet_wrap(~ dimension) +
+  labs(
+    x = "AI Attitude Score",
+    y = str_c("Mean NRC VAD Score (", score_range, ")"),  # [changed]
+    title = "AI Attitudes and the Affect of Associated Words"
+  ) +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/ai-attitude_vad.png", width=8,height=6)
+```
+
+```{r}
+#Visualize
+
+participant_vad %>%               
+  #filter(rated_as_ai) %>%                 
+  select(
+    humanness_rating,
+    mean_valence,
+    mean_arousal,
+    mean_dominance
+  ) %>%
+  pivot_longer(
+    cols = starts_with("mean_"),
+    names_to = "dimension",
+    values_to = "mean_vad"
+  ) %>%
+  mutate(
+    dimension = recode(
+      dimension,
+      mean_valence = "Valence",
+      mean_arousal = "Arousal",
+      mean_dominance = "Dominance"
+    )
+  ) %>%
+  ggplot(
+    aes(
+      x = humanness_rating,
+      y = mean_vad
+    )
+  ) +
+  geom_point(
+    alpha = 0.6,
+    size = 2
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = TRUE
+  ) +
+  facet_wrap(~ dimension) +
+  labs(
+    x = "Humanness Score",
+    y = str_c("Mean NRC VAD Score (", score_range, ")"),  # [changed]
+    title = "Perceived Humanness and the Affect of Associated Words"
+  ) +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_vad.png", width=8,height=6)
+```
+
+
 # LLM VAD rating prep
 
 ```{r}
 write.csv(responses_long, "responses_long_lowhumanness.csv", row.names = FALSE)
 ```
 
-# LLM VAD rating 
+# LLM VAD rating
 
 ```{r}
 llm_df <- read.csv("/Users/yukat/Developer/voice_eval/analysis/vad_scores_gemini.csv")
