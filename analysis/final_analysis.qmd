@@ -20,6 +20,7 @@ library(corrplot)
 library(clipr)
 library(igraph)
 library(ggraph)
+library(emmeans)
 ```
 
 ## Import data
@@ -649,27 +650,38 @@ long_df <- analysis_df %>%
   pivot_longer(category_1:category_5, names_to="slot", values_to="cat") %>%
   filter(cat != "content") %>%
   mutate(is_human = cat %in% c(social_cats, phys_cats, psych_cats),
+         is_social = cat %in% social_cats, 
+         is_phys = cat %in% phys_cats,
+         is_psych = cat %in% psych_cats, 
+         is_speech = cat %in% speech_cats,
+         is_nat = cat == "naturalness", 
          slot_num = as.integer(gsub("category_","",slot)))
 
 subj_df <- long_df %>% # subject-clustering accounts for between-subj design
   group_by(subject_id, voice, humanness_rating) %>%
-  summarise(n_human = sum(is_human), n_total = n(), .groups="drop")
+  summarise(n_human = sum(is_human), 
+            n_social = sum(is_social),
+            n_phys = sum(is_phys),
+            n_psych = sum(is_psych),
+            n_speech = sum(is_speech),
+            n_nat = sum(is_nat),
+            n_total = n(), .groups="drop")
 
 # models for pilot data 
 ## simple model, no random effect of subject (bc of a single trial structure)
-m_social_1 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating), 
+m_hum_1 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating), 
                   data = subj_df, 
                   family = quasibinomial)
 summary(m_social_1)
 ## added voice fixed effect
-m_social_2 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating) + 
+m_hum_2 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating) + 
                   voice, 
                   data = subj_df, 
                   family = quasibinomial)
-summary(m_social_2)
+summary(m_hum_2)
 
 # which model better accounts for variance? 
-anova(m_social_1, m_social_2, test = "F")
+anova(m_hum_1, m_hum_2, test = "F")
 ```
 
 Model results suggest that perceived humanness modulates the attribution of social descriptors, such that higher "humanness" ratings positively predict a greater rate of social descriptors ($β = 0.34722, p < .001$).
@@ -683,7 +695,7 @@ Note: Because the design was between subjects, I modeled social/phys/psych attri
 newdat <- data.frame(humanness_rating = c(0, 30, 50, 66.6, 100))
 newdat$z <- (newdat$humanness_rating - mean(analysis_df$humanness_rating)) / 
   sd(analysis_df$humanness_rating)
-pred <- predict(m_social_1, newdata = data.frame(humanness_rating = newdat$humanness_rating),
+pred <- predict(m_hum_1, newdata = data.frame(humanness_rating = newdat$humanness_rating),
                 type = "link", se.fit = TRUE)
 newdat$p     <- plogis(pred$fit)
 newdat$lo    <- plogis(pred$fit - 1.96 * pred$se.fit)
@@ -691,8 +703,8 @@ newdat$hi    <- plogis(pred$fit + 1.96 * pred$se.fit)
 newdat
 
 newdat <- data.frame(humanness_rating = seq(0, 100, by = 2))
-pred <- predict(m_social_1, newdata = data.frame(humanness_rating = newdat$humanness_rating,
-                                             voice = "gracie_valley"),  # arbitrary ref level
+pred <- predict(m_hum_1, newdata = data.frame(humanness_rating = newdat$humanness_rating,
+                                                 voice = "gracie_valley"),  # arbitrary ref level
                 type = "link", se.fit = TRUE)
 newdat$p  <- plogis(pred$fit)
 newdat$lo <- plogis(pred$fit - 1.96 * pred$se.fit)
@@ -711,6 +723,267 @@ ggplot() +
        y = "P(human-like word | non-content descriptor)") +
   theme_minimal(base_size = 13)
 ggsave(file="~/voice-eval/analysis/figures/humanness_categories.png", width=8,height=6)
+```
+
+### Individual Models
+
+#### Social Category
+
+```{r}
+# models for pilot data 
+## simple model, no random effect of subject (bc of a single trial structure)
+m_social_1 <- glm(cbind(n_social, n_total - n_social) ~ scale(humanness_rating), 
+               data = subj_df, 
+               family = quasibinomial)
+summary(m_social_1)
+## added voice fixed effect
+m_social_2 <- glm(cbind(n_social, n_total - n_social) ~ scale(humanness_rating) + 
+                 voice, 
+               data = subj_df, 
+               family = quasibinomial)
+summary(m_social_2)
+
+m_social_3 <- glm(cbind(n_social, n_total - n_social) ~ scale(humanness_rating)*voice, 
+                  data = subj_df, 
+                  family = quasibinomial)
+summary(m_social_3)
+
+# which model better accounts for variance? 
+anova(m_social_1, m_social_2, test = "F")
+anova(m_social_2, m_social_3, test = "F")
+```
+
+```{r}
+# predicted probabilities
+emm <- emmeans(m_social_2, ~ humanness_rating,
+               at = list(humanness_rating = seq(0, 100, by = 2)))
+newdat <- as.data.frame(summary(emm))   # logit scale, averaged over voice
+newdat$p  <- plogis(newdat$emmean)
+newdat$lo <- plogis(newdat$emmean - 1.96 * newdat$SE)
+newdat$hi <- plogis(newdat$emmean + 1.96 * newdat$SE)
+newdat
+
+# visualization
+ggplot() +
+  geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
+              alpha = 0.2, fill = "steelblue") +
+  geom_line(data = newdat, aes(humanness_rating, p), color = "steelblue", size = 1) +
+  geom_jitter(data = subj_df, 
+              aes(humanness_rating, n_social / n_total),
+              width = 0.5, height = 0.02, alpha = 0.5) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  labs(x = "Humanness Rating", 
+       y = "P(social word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_social_categories.png", width=8,height=6)
+```
+
+#### Physical Category
+
+```{r}
+# models for pilot data 
+## simple model, no random effect of subject (bc of a single trial structure)
+m_phys_1 <- glm(cbind(n_phys, n_total - n_phys) ~ scale(humanness_rating), 
+                  data = subj_df, 
+                  family = quasibinomial)
+summary(m_phys_1)
+## added voice fixed effect
+m_phys_2 <- glm(cbind(n_phys, n_total - n_phys) ~ scale(humanness_rating) + 
+                    voice, 
+                  data = subj_df, 
+                  family = quasibinomial)
+summary(m_phys_2)
+
+m_phys_3 <- glm(cbind(n_phys, n_total - n_phys) ~ scale(humanness_rating)*voice, 
+                  data = subj_df, 
+                  family = quasibinomial)
+
+# which model better accounts for variance? 
+anova(m_phys_1, m_phys_2, test = "F")
+anova(m_phys_2, m_phys_3, test = "F")
+```
+
+```{r}
+emm <- emmeans(m_phys_2, ~ humanness_rating,
+               at = list(humanness_rating = seq(0, 100, by = 2)))
+newdat <- as.data.frame(summary(emm))   # logit scale, averaged over voice
+newdat$p  <- plogis(newdat$emmean)
+newdat$lo <- plogis(newdat$emmean - 1.96 * newdat$SE)
+newdat$hi <- plogis(newdat$emmean + 1.96 * newdat$SE)
+newdat
+
+# visualization
+ggplot() +
+  geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
+              alpha = 0.2, fill = "steelblue") +
+  geom_line(data = newdat, aes(humanness_rating, p), color = "steelblue", size = 1) +
+  geom_jitter(data = subj_df, 
+              aes(humanness_rating, n_phys / n_total),
+              width = 0.5, height = 0.02, alpha = 0.5) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  labs(x = "Humanness Rating", 
+       y = "P(physical word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_phys_categories.png", width=8,height=6)
+```
+
+#### Psych Category
+
+```{r}
+# models for pilot data 
+## simple model, no random effect of subject (bc of a single trial structure)
+m_psych_1 <- glm(cbind(n_psych, n_total - n_psych) ~ scale(humanness_rating), 
+                data = subj_df, 
+                family = quasibinomial)
+summary(m_psych_1)
+## added voice fixed effect
+m_psych_2 <- glm(cbind(n_psych, n_total - n_psych) ~ scale(humanness_rating) + 
+                  voice, 
+                data = subj_df, 
+                family = quasibinomial)
+summary(m_psych_2)
+
+m_psych_3 <- glm(cbind(n_psych, n_total - n_psych) ~ scale(humanness_rating)*voice, 
+                data = subj_df, 
+                family = quasibinomial)
+
+# which model better accounts for variance? 
+anova(m_psych_1, m_psych_2, test = "F")
+anova(m_psych_2, m_psych_3, test = "F")
+```
+
+```{r}
+emm <- emmeans(m_psych_2, ~ humanness_rating,
+               at = list(humanness_rating = seq(0, 100, by = 2)))
+newdat <- as.data.frame(summary(emm))   # logit scale, averaged over voice
+newdat$p  <- plogis(newdat$emmean)
+newdat$lo <- plogis(newdat$emmean - 1.96 * newdat$SE)
+newdat$hi <- plogis(newdat$emmean + 1.96 * newdat$SE)
+newdat
+
+# visualization
+ggplot() +
+  geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
+              alpha = 0.2, fill = "steelblue") +
+  geom_line(data = newdat, aes(humanness_rating, p), color = "steelblue", size = 1) +
+  geom_jitter(data = subj_df, 
+              aes(humanness_rating, n_psych / n_total),
+              width = 0.5, height = 0.02, alpha = 0.5) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  labs(x = "Humanness Rating", 
+       y = "P(psychological word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_psych_categories.png", width=8,height=6)
+```
+
+#### Speech Category
+
+```{r}
+# models for pilot data 
+## simple model, no random effect of subject (bc of a single trial structure)
+m_speech_1 <- glm(cbind(n_speech, n_total - n_speech) ~ scale(humanness_rating), 
+                 data = subj_df, 
+                 family = quasibinomial)
+summary(m_speech_1)
+## added voice fixed effect
+m_speech_2 <- glm(cbind(n_speech, n_total - n_speech) ~ scale(humanness_rating) + 
+                   voice, 
+                 data = subj_df, 
+                 family = quasibinomial)
+summary(m_speech_2)
+
+# which model better accounts for variance? 
+anova(m_speech_1, m_speech_2, test = "F")
+```
+
+```{r}
+# predicted probabilities
+newdat <- data.frame(humanness_rating = c(0, 30, 50, 66.6, 100))
+newdat$z <- (newdat$humanness_rating - mean(analysis_df$humanness_rating)) / 
+  sd(analysis_df$humanness_rating)
+pred <- predict(m_speech_1, newdata = data.frame(humanness_rating = newdat$humanness_rating),
+                type = "link", se.fit = TRUE)
+newdat$p     <- plogis(pred$fit)
+newdat$lo    <- plogis(pred$fit - 1.96 * pred$se.fit)
+newdat$hi    <- plogis(pred$fit + 1.96 * pred$se.fit)
+newdat
+
+newdat <- data.frame(humanness_rating = seq(0, 100, by = 2))
+pred <- predict(m_speech_1, newdata = data.frame(humanness_rating = newdat$humanness_rating,
+                                              voice = "gracie_valley"),  # arbitrary ref level
+                type = "link", se.fit = TRUE)
+newdat$p  <- plogis(pred$fit)
+newdat$lo <- plogis(pred$fit - 1.96 * pred$se.fit)
+newdat$hi <- plogis(pred$fit + 1.96 * pred$se.fit)
+
+# visualization
+ggplot() +
+  geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
+              alpha = 0.2, fill = "steelblue") +
+  geom_line(data = newdat, aes(humanness_rating, p), color = "steelblue", size = 1) +
+  geom_jitter(data = subj_df, 
+              aes(humanness_rating, n_speech / n_total),
+              width = 0.5, height = 0.02, alpha = 0.5) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  labs(x = "Humanness Rating", 
+       y = "P(speech word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_speech_categories.png", width=8,height=6)
+```
+
+#### Naturalness Category
+
+```{r}
+# models for pilot data 
+## simple model, no random effect of subject (bc of a single trial structure)
+m_nat_1 <- glm(cbind(n_nat, n_total - n_nat) ~ scale(humanness_rating), 
+                  data = subj_df, 
+                  family = quasibinomial)
+summary(m_speech_1)
+## added voice fixed effect
+m_nat_2 <- glm(cbind(n_nat, n_total - n_nat) ~ scale(humanness_rating) + 
+                    voice, 
+                  data = subj_df, 
+                  family = quasibinomial)
+summary(m_nat_2)
+
+# which model better accounts for variance? 
+anova(m_nat_1, m_nat_2, test = "F")
+```
+
+```{r}
+# predicted probabilities
+newdat <- data.frame(humanness_rating = c(0, 30, 50, 66.6, 100))
+newdat$z <- (newdat$humanness_rating - mean(analysis_df$humanness_rating)) / 
+  sd(analysis_df$humanness_rating)
+pred <- predict(m_nat_1, newdata = data.frame(humanness_rating = newdat$humanness_rating),
+                type = "link", se.fit = TRUE)
+newdat$p     <- plogis(pred$fit)
+newdat$lo    <- plogis(pred$fit - 1.96 * pred$se.fit)
+newdat$hi    <- plogis(pred$fit + 1.96 * pred$se.fit)
+newdat
+
+newdat <- data.frame(humanness_rating = seq(0, 100, by = 2))
+pred <- predict(m_nat_1, newdata = data.frame(humanness_rating = newdat$humanness_rating,
+                                             voice = "gracie_valley"),  # arbitrary ref level
+                type = "link", se.fit = TRUE)
+newdat$p  <- plogis(pred$fit)
+newdat$lo <- plogis(pred$fit - 1.96 * pred$se.fit)
+newdat$hi <- plogis(pred$fit + 1.96 * pred$se.fit)
+
+# visualization
+ggplot() +
+  geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
+              alpha = 0.2, fill = "steelblue") +
+  geom_line(data = newdat, aes(humanness_rating, p), color = "steelblue", size = 1) +
+  geom_jitter(data = subj_df, 
+              aes(humanness_rating, n_nat / n_total),
+              width = 0.5, height = 0.02, alpha = 0.25) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  labs(x = "Humanness Rating", 
+       y = "P(naturalness word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_nat_categories.png", width=8,height=6)
 ```
 
 Social/psych/phys attribution rate remained substantial across the humanness range, even for voices rated near the bottom of the scale, roughly 60–73% of non-content descriptors were social/psych/phys, well above a floor of zero.
@@ -2402,7 +2675,7 @@ vad_model_results <- purrr::map_dfr(
 tibble(vad_model_results)
 ```
 
-Short answer, nope! AI attitude does not predict anything about VAD. 
+Short answer, nope! AI attitude does not predict anything about VAD.
 
 ```{r}
 #  [new] Humanness x AI attitude, everyone with a humanness rating
@@ -2614,7 +2887,6 @@ participant_vad %>%
   theme_minimal(base_size = 13)
 ggsave(file="~/voice-eval/analysis/figures/humanness_vad.png", width=8,height=6)
 ```
-
 
 # LLM VAD rating prep
 
