@@ -751,7 +751,12 @@ summary(m_social_3)
 # which model better accounts for variance? 
 anova(m_social_1, m_social_2, test = "F")
 anova(m_social_2, m_social_3, test = "F")
+
 ```
+
+Model results suggest that perceived humanness modulates the attribution of social descriptors, such that higher "humanness" ratings positively predict a greater rate of social descriptors ($β = 0.17879, p = .00153$).
+
+Adding voice as a fixed effect did not attenuate the humanness slope ($β = 0.17562, p < .001$ in simple model vs. $β = 0.17879, p = .00153$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed a significant main effect of voice, $F(17, 483) = 3.2001, p < .001$. There is no significant interaction between voice and humanness.
 
 ```{r}
 # predicted probabilities
@@ -803,6 +808,10 @@ anova(m_phys_1, m_phys_2, test = "F")
 anova(m_phys_2, m_phys_3, test = "F")
 ```
 
+Model results suggest that perceived humanness **does not modulate** the attribution of physical descriptors ($β = 0.09092, p = .3895$).
+
+Adding voice as a fixed effect heavily attenuates the humanness slope ($β = 0.16034, p = .0957$ in simple model vs. $β = 0.09092, p = .3895$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed a significant main effect of voice, $F(17, 483) = 3.8284, p < .001$. Overall, it seems that some voices (e.g., Grandpa Werthers, Maria Moody) elicit more physical descriptors than others, and there is no effect of humanness when we account for between-voice differences.
+
 ```{r}
 emm <- emmeans(m_phys_2, ~ humanness_rating,
                at = list(humanness_rating = seq(0, 100, by = 2)))
@@ -852,6 +861,10 @@ anova(m_psych_1, m_psych_2, test = "F")
 anova(m_psych_2, m_psych_3, test = "F")
 ```
 
+Model results suggest **a marginal relationship** between perceived humanness and the attribution of psychological descriptors ($β = 0.10329, p = .08213$).
+
+Adding voice as a fixed effect somewhat improves the humanness slope ($β = 0.06412, p = .0.3895$ in simple model vs. $β = 0.10329, p = .08213$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed a significant main effect of voice, $F(17, 483) = 2.8779, p < .001$. Overall, it seems that some voices (e.g., Caring Mother, Gracie Valley, Young Jamal) elicit more psychological descriptors than others, and there is some effect of humanness when we account for between-voice differences.
+
 ```{r}
 emm <- emmeans(m_psych_2, ~ humanness_rating,
                at = list(humanness_rating = seq(0, 100, by = 2)))
@@ -896,6 +909,10 @@ summary(m_speech_2)
 anova(m_speech_1, m_speech_2, test = "F")
 ```
 
+Model results suggest **no relationship** between perceived humanness and the attribution of speech descriptors ($β = -0.04669, p = .462$).
+
+Adding voice as a fixed effect does not attenuate the humanness slope ($β = -0.04669, p = .462$ in simple model vs. $β = -0.02344, p = .731$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed no significant effect of voice, $F(17, 483) = 1.0418, p = .4106$.
+
 ```{r}
 # predicted probabilities
 newdat <- data.frame(humanness_rating = c(0, 30, 50, 66.6, 100))
@@ -939,7 +956,7 @@ ggsave(file="~/voice-eval/analysis/figures/humanness_speech_categories.png", wid
 m_nat_1 <- glm(cbind(n_nat, n_total - n_nat) ~ scale(humanness_rating), 
                   data = subj_df, 
                   family = quasibinomial)
-summary(m_speech_1)
+summary(m_nat_1)
 ## added voice fixed effect
 m_nat_2 <- glm(cbind(n_nat, n_total - n_nat) ~ scale(humanness_rating) + 
                     voice, 
@@ -950,6 +967,10 @@ summary(m_nat_2)
 # which model better accounts for variance? 
 anova(m_nat_1, m_nat_2, test = "F")
 ```
+
+Model results suggest **no relationship** between perceived humanness and the attribution of speech descriptors ($β = -1.2398, p < .001$).
+
+Adding voice as a fixed effect does not attenuate the humanness slope ($β = -1.2398, p < .001$ in simple model vs. $β = -1.35623, p < .001$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed no significant effect of voice, $F(17, 483) = 0.8103, p = .6817$.
 
 ```{r}
 # predicted probabilities
