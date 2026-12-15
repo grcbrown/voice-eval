@@ -1007,6 +1007,77 @@ ggplot() +
 ggsave(file="~/voice-eval/analysis/figures/humanness_nat_categories.png", width=8,height=6)
 ```
 
+#### All Categories
+
+```{r}
+hum_grid <- seq(0, 100, by = 2)
+
+emm_curve <- function(model) {
+  emm <- emmeans(model, ~ humanness_rating,
+                 at = list(humanness_rating = hum_grid))
+  d <- as.data.frame(summary(emm))
+  data.frame(humanness_rating = d$humanness_rating,
+             p  = plogis(d$emmean),
+             lo = plogis(d$emmean - 1.96 * d$SE),
+             hi = plogis(d$emmean + 1.96 * d$SE))
+}
+
+pred_curve <- function(model) {
+  pr <- predict(model, newdata = data.frame(humanness_rating = hum_grid),
+                type = "link", se.fit = TRUE)
+  data.frame(humanness_rating = hum_grid,
+             p  = plogis(pr$fit),
+             lo = plogis(pr$fit - 1.96 * pr$se.fit),
+             hi = plogis(pr$fit + 1.96 * pr$se.fit))
+}
+
+cat_levels <- c("Social", "Physical", "Psychological", "Speech", "Naturalness")
+
+all_curves <- bind_rows(
+  emm_curve(m_social_2)  %>% mutate(category = "Social"),
+  emm_curve(m_phys_2)    %>% mutate(category = "Physical"),
+  emm_curve(m_psych_2)   %>% mutate(category = "Psychological"),
+  pred_curve(m_speech_1) %>% mutate(category = "Speech"),
+  pred_curve(m_nat_1)    %>% mutate(category = "Naturalness")
+) %>%
+  mutate(category = factor(category, levels = cat_levels))
+
+all_points <- subj_df %>%
+  transmute(humanness_rating,
+            Social        = n_social / n_total,
+            Physical      = n_phys   / n_total,
+            Psychological = n_psych  / n_total,
+            Speech        = n_speech / n_total,
+            Naturalness   = n_nat    / n_total) %>%
+  pivot_longer(-humanness_rating, names_to = "category", values_to = "prop") %>%
+  mutate(category = factor(category, levels = cat_levels))
+
+cat_colors <- c(Social        = "#257de0",
+                Physical      = "#f47230",
+                Psychological = "#00b894",
+                Speech        = "#f2a600",
+                Naturalness   = "#ee7fac")
+
+# visualization
+ggplot() +
+  geom_jitter(data = all_points,
+              aes(humanness_rating, prop, color = category),
+              width = 0.5, height = 0.02, alpha = 0.2, size = 1) +
+  geom_ribbon(data = all_curves,
+              aes(humanness_rating, ymin = lo, ymax = hi, fill = category),
+              alpha = 0.1) +
+  geom_line(data = all_curves,
+            aes(humanness_rating, p, color = category), 
+            linewidth = 1.2, alpha = 0.9) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey") +
+  scale_color_manual(values = cat_colors, name = "Descriptor category") +
+  scale_fill_manual(values = cat_colors, name = "Descriptor category") +
+  labs(x = "Humanness Rating",
+       y = "P(category word | non-content descriptor)") +
+  theme_minimal(base_size = 13)
+ggsave(file="~/voice-eval/analysis/figures/humanness_all_categories.png", width=8,height=6)
+```
+
 Social/psych/phys attribution rate remained substantial across the humanness range, even for voices rated near the bottom of the scale, roughly 60–73% of non-content descriptors were social/psych/phys, well above a floor of zero.
 
 ## Question: Transition Probabilities?
