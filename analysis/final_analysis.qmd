@@ -454,8 +454,22 @@ ggplot(analysis_df, aes(
 ```
 
 ```{r}
-long_df %>% 
-  filter(cat != "content") %>% 
+# one row per non-content descriptor (used here and in the humanness models below)
+long_df <- analysis_df %>%
+  pivot_longer(category_1:category_5, names_to="slot", values_to="cat") %>%
+  filter(cat != "content") %>%
+  mutate(is_human = cat %in% c(social_cats, phys_cats, psych_cats),
+         is_social = cat %in% social_cats,
+         is_phys = cat %in% phys_cats,
+         is_psych = cat %in% psych_cats,
+         is_speech = cat %in% speech_cats,
+         is_nat = cat == "naturalness",
+         slot_num = as.integer(gsub("category_","",slot)))
+```
+
+```{r}
+long_df %>%
+  filter(cat != "content") %>%
   ggplot() +
   geom_bar(aes(y = voice,
                fill = cat),
@@ -646,17 +660,7 @@ aiscore_sd
 ## Question: Person-like attributions persist, even at low humanness?
 
 ```{r}
-long_df <- analysis_df %>%
-  pivot_longer(category_1:category_5, names_to="slot", values_to="cat") %>%
-  filter(cat != "content") %>%
-  mutate(is_human = cat %in% c(social_cats, phys_cats, psych_cats),
-         is_social = cat %in% social_cats, 
-         is_phys = cat %in% phys_cats,
-         is_psych = cat %in% psych_cats, 
-         is_speech = cat %in% speech_cats,
-         is_nat = cat == "naturalness", 
-         slot_num = as.integer(gsub("category_","",slot)))
-
+# long_df is built in "Data Analysis - By Speaker"
 subj_df <- long_df %>% # subject-clustering accounts for between-subj design
   group_by(subject_id, voice, humanness_rating) %>%
   summarise(n_human = sum(is_human), 
@@ -672,7 +676,7 @@ subj_df <- long_df %>% # subject-clustering accounts for between-subj design
 m_hum_1 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating), 
                   data = subj_df, 
                   family = quasibinomial)
-summary(m_social_1)
+summary(m_hum_1)
 ## added voice fixed effect
 m_hum_2 <- glm(cbind(n_human, n_total - n_human) ~ scale(humanness_rating) + 
                   voice, 
@@ -821,7 +825,7 @@ newdat$lo <- plogis(newdat$emmean - 1.96 * newdat$SE)
 newdat$hi <- plogis(newdat$emmean + 1.96 * newdat$SE)
 newdat
 
-# visualization
+# visualization 
 ggplot() +
   geom_ribbon(data = newdat, aes(humanness_rating, ymin = lo, ymax = hi), 
               alpha = 0.2, fill = "steelblue") +
@@ -834,6 +838,33 @@ ggplot() +
        y = "P(physical word | non-content descriptor)") +
   theme_minimal(base_size = 13)
 ggsave(file="~/voice-eval/analysis/figures/humanness_phys_categories.png", width=8,height=6)
+```
+
+```{r}
+emm_v <- emmeans(m_phys_2, ~ humanness_rating | voice,
+                 at = list(humanness_rating = seq(0, 100, by = 2)))
+curves_v <- as.data.frame(summary(emm_v)) %>%
+  mutate(p = plogis(emmean),
+         lo = plogis(emmean - 1.96 * SE),
+         hi = plogis(emmean + 1.96 * SE))
+
+pts_v <- subj_df %>% mutate(prop = n_phys / n_total)
+
+ggplot() +
+  geom_jitter(data = select(pts_v, -voice),            # all voices, gray context
+              aes(humanness_rating, prop),
+              color = "grey85", width = 0.5, height = 0.01, size = 0.6) +
+  geom_jitter(data = pts_v, aes(humanness_rating, prop),
+              color = "steelblue", width = 0.5, height = 0.01, size = 0.8, alpha = 0.6) +
+  geom_ribbon(data = curves_v, aes(humanness_rating, ymin = lo, ymax = hi),
+              fill = "steelblue", alpha = 0.2) +
+  geom_line(data = curves_v, aes(humanness_rating, p),
+            color = "steelblue", linewidth = 0.8) +
+  facet_wrap(~ voice, ncol = 9) +
+  labs(x = "Humanness Rating",
+       y = "P(physical word | non-content descriptor)") +
+  theme_minimal(base_size = 11)
+ggsave(file="~/voice-eval/analysis/figures/humanness_phys_by_voice.png", width=12, height=6)
 ```
 
 #### Psych Category
@@ -887,6 +918,33 @@ ggplot() +
        y = "P(psychological word | non-content descriptor)") +
   theme_minimal(base_size = 13)
 ggsave(file="~/voice-eval/analysis/figures/humanness_psych_categories.png", width=8,height=6)
+```
+
+```{r}
+emm_v <- emmeans(m_psych_2, ~ humanness_rating | voice,
+                 at = list(humanness_rating = seq(0, 100, by = 2)))
+curves_v <- as.data.frame(summary(emm_v)) %>%
+  mutate(p = plogis(emmean),
+         lo = plogis(emmean - 1.96 * SE),
+         hi = plogis(emmean + 1.96 * SE))
+
+pts_v <- subj_df %>% mutate(prop = n_psych / n_total)
+
+ggplot() +
+  geom_jitter(data = select(pts_v, -voice),            # all voices, gray context
+              aes(humanness_rating, prop),
+              color = "grey85", width = 0.5, height = 0.01, size = 0.6) +
+  geom_jitter(data = pts_v, aes(humanness_rating, prop),
+              color = "steelblue", width = 0.5, height = 0.01, size = 0.8, alpha = 0.6) +
+  geom_ribbon(data = curves_v, aes(humanness_rating, ymin = lo, ymax = hi),
+              fill = "steelblue", alpha = 0.2) +
+  geom_line(data = curves_v, aes(humanness_rating, p),
+            color = "steelblue", linewidth = 0.8) +
+  facet_wrap(~ voice, ncol = 9) +
+  labs(x = "Humanness Rating",
+       y = "P(psychological word | non-content descriptor)") +
+  theme_minimal(base_size = 11)
+ggsave(file="~/voice-eval/analysis/figures/humanness_psych_by_voice.png", width=12, height=6)
 ```
 
 #### Speech Category
@@ -968,7 +1026,7 @@ summary(m_nat_2)
 anova(m_nat_1, m_nat_2, test = "F")
 ```
 
-Model results suggest **no relationship** between perceived humanness and the attribution of speech descriptors ($β = -1.2398, p < .001$).
+Model results suggest a **negative relationship** between perceived humanness and the attribution of speech descriptors ($β = -1.2398, p < .001$).
 
 Adding voice as a fixed effect does not attenuate the humanness slope ($β = -1.2398, p < .001$ in simple model vs. $β = -1.35623, p < .001$ in complex model). Model comparison (using an F-test to account for overdispersion in the quasibinomial model) revealed no significant effect of voice, $F(17, 483) = 0.8103, p = .6817$.
 
