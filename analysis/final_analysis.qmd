@@ -413,6 +413,17 @@ analysis_df %>%
   )
 ```
 
+## Data Analysis - Overall Humanness
+
+```{r}
+analysis_df %>% 
+  summarise(
+    mean = mean(humanness_rating),
+    sd = sd(humanness_rating), 
+    median = median(humanness_rating)
+  )
+```
+
 visualizations
 
 ```{r}
@@ -429,7 +440,7 @@ ggplot(analysis_df, aes(
 ```
 
 ```{r}
-ggplot(analysis_df, aes(
+humanness_per_voice <- ggplot(analysis_df, aes(
   x = reorder(voice, humanness_rating, FUN = mean, na.rm = TRUE), 
   y = humanness_rating, 
   fill = reorder(voice, humanness_rating, FUN = mean, na.rm = TRUE))) + 
@@ -451,6 +462,19 @@ ggplot(analysis_df, aes(
     legend.position = "none",
     aspect.ratio = 1
   )
+```
+
+```{r}
+
+humanness_per_voice <- humanness_per_voice +
+  theme(
+    plot.background = element_rect(fill = "transparent", colour = NA),
+    panel.background = element_rect(fill = "transparent", colour = NA),
+    legend.background = element_rect(fill = "transparent", colour = NA)
+  )
+
+ggsave("plot_humanness_per_voice_transparent.png", plot = humanness_per_voice, bg = "transparent")
+
 ```
 
 ```{r}
